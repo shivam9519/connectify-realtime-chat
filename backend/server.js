@@ -19,6 +19,11 @@ const app = express();
 // Middleware
 app.use(express.json());
 
+import cors from "cors";
+
+app.use(cors({
+  origin: "http://localhost:5173"
+}));
 // REST API routes
 app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
