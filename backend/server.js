@@ -1,50 +1,83 @@
 import express from "express";
 import dotenv from "dotenv";
+import http from "http";
+import { Server } from "socket.io";
+
 import connectDB from "./config/db.js";
+import initializeSocket from "./socket/socketHandler.js";
+
 import authRoutes from "./routes/authRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
 import conversationRoutes from "./routes/conversationRoutes.js";
 import messageRoutes from "./routes/messageRoutes.js";
+
+// Load environment variables
 dotenv.config();
 
 const app = express();
 
+// Middleware
 app.use(express.json());
 
+// REST API routes
 app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/conversations", conversationRoutes);
 app.use("/api/messages", messageRoutes);
-// Connect to MongoDB before starting the server
-const startServer = async () => {
-    await connectDB();
 
-    const PORT = process.env.PORT || 5000;
+// Health check
+app.get("/", (req, res) => {
+    res.status(200).send("Welcome to Connectify Backend!");
+});
 
-    app.get("/", (req, res) => {
-         res.send("Welcome to Connectify Backend!");
-    });
-    app.get("/api/test", (req, res) => {
+// API test
+app.get("/api/test", (req, res) => {
     res.status(200).json({
-            success: true,
-            message: "Connectify API is working!"
+        success: true,
+        message: "Connectify API is working!"
+    });
+});
+
+// POST test
+app.post("/api/test", (req, res) => {
+    console.log("Received data:", req.body);
+
+    res.status(200).json({
+        success: true,
+        message: "Data received successfully"
+    });
+});
+
+// Create HTTP server
+const httpServer = http.createServer(app);
+
+// Initialize Socket.IO
+const io = new Server(httpServer, {
+    cors: {
+        origin: "*",
+        methods: ["GET", "POST"]
+    }
+});
+
+// IMPORTANT: Connect Socket.IO with your socket handler
+initializeSocket(io);
+
+// Start server
+const startServer = async () => {
+    try {
+        await connectDB();
+
+        const PORT = process.env.PORT || 5000;
+
+        httpServer.listen(PORT, () => {
+            console.log(`Server running on port ${PORT}`);
+            console.log("Socket.IO server initialized successfully");
         });
-    });
-    
 
-    app.post("/api/test", (req, res) => {
-        console.log(req.body);
-
-        res.status(200).json({
-            success: true,
-            message: "Data received successfully"
-        });
-    });
-
-   
-    app.listen(PORT, () => {
-        console.log(`Server is running on port ${PORT}`);
-    });
+    } catch (error) {
+        console.error("Server startup failed:", error.message);
+        process.exit(1);
+    }
 };
 
 startServer();
