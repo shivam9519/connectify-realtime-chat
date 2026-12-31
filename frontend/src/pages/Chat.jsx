@@ -14,6 +14,8 @@ const Chat = () => {
   const { user, logout } = useAuth();
 
   const [users, setUsers] = useState([]);
+  const [onlineUsers, setOnlineUsers] = useState([]);
+
   const [selectedUser, setSelectedUser] = useState(null);
   const [conversationId, setConversationId] = useState(null);
 
@@ -24,16 +26,17 @@ const Chat = () => {
 
   const socketRef = useRef(null);
   const activeConversationRef = useRef(null);
+  const requestIdRef = useRef(0);
 
-  // Load registered users and connect Socket.IO
+  // Initialize users and socket connection
   useEffect(() => {
     const loadUsers = async () => {
       try {
         const response = await api.get("/users");
         setUsers(response.data.users || []);
       } catch (error) {
+        console.error("Load users error:", error);
         setError("Unable to load users.");
-        console.error(error);
       }
     };
 
@@ -47,6 +50,10 @@ const Chat = () => {
 
     socketRef.current = socket;
 
+    socket.on("online_users", (userIds) => {
+      setOnlineUsers(userIds);
+    });
+
     socket.on("connect_error", (error) => {
       console.error("Socket connection error:", error.message);
       setError("Real-time connection failed. Please refresh.");
@@ -54,17 +61,21 @@ const Chat = () => {
 
     socket.on("receive_message", (message) => {
       if (
-        String(message.conversationId) ===
+        String(message.conversationId) !==
         String(activeConversationRef.current)
       ) {
-        setMessages((previous) => {
-          if (previous.some((item) => item._id === message._id)) {
-            return previous;
-          }
-
-          return [...previous, message];
-        });
+        return;
       }
+
+      setMessages((previous) => {
+        const exists = previous.some(
+          (item) => String(item._id) === String(message._id)
+        );
+
+        if (exists) return previous;
+
+        return [...previous, message];
+      });
     });
 
     return () => {
@@ -73,57 +84,99 @@ const Chat = () => {
     };
   }, []);
 
-  // Open a conversation with selected user
+
+  // Open conversation
   const openConversation = async (otherUser) => {
+    const requestId = ++requestIdRef.current;
+
     setSelectedUser(otherUser);
     setConversationId(null);
-    activeConversationRef.current = null;
     setMessages([]);
     setError("");
     setLoadingMessages(true);
+
+    activeConversationRef.current = null;
 
     try {
       const response = await api.post("/conversations", {
         receiverId: otherUser._id,
       });
 
-      const conversation =
-        response.data.conversation || response.data;
+      if (requestId !== requestIdRef.current) return;
 
+      const conversation = response.data.conversation || response.data;
       const newConversationId = conversation._id;
+
+      if (!newConversationId) {
+        throw new Error("Conversation ID not found.");
+      }
+
+      const socket = socketRef.current;
+
+      if (!socket?.connected) {
+        throw new Error("Socket connection is not ready.");
+      }
+
+      const joinResult = await new Promise((resolve) => {
+        socket.emit("join_conversation", newConversationId, resolve);
+      });
+
+      if (requestId !== requestIdRef.current) return;
+
+      if (!joinResult?.success) {
+        throw new Error(joinResult?.message || "Unable to join conversation.");
+      }
 
       setConversationId(newConversationId);
       activeConversationRef.current = newConversationId;
 
-      // Join the conversation's Socket.IO room
-      socketRef.current.emit(
-        "join_conversation",
-        newConversationId,
-        (result) => {
-          if (!result?.success) {
-            setError("Unable to join this conversation.");
-          }
-        }
-      );
-
-      // Fetch previous messages
       const messageResponse = await api.get(
         `/messages/${newConversationId}`
       );
 
-      setMessages(messageResponse.data.messages || []);
+      if (requestId !== requestIdRef.current) return;
+
+      const history = messageResponse.data.messages || [];
+
+      setMessages((previous) => {
+        const combined = [...history, ...previous];
+
+        const unique = Array.from(
+          new Map(
+            combined.map((message) => [String(message._id), message])
+          ).values()
+        );
+
+        return unique.sort(
+          (a, b) =>
+            new Date(a.createdAt).getTime() -
+            new Date(b.createdAt).getTime()
+        );
+      });
+
     } catch (error) {
+      if (requestId !== requestIdRef.current) return;
+
       console.error("Conversation error:", error);
+
       setError(
         error.response?.data?.message ||
+        error.message ||
         "Unable to open conversation."
       );
+
+      activeConversationRef.current = null;
+      setConversationId(null);
+
     } finally {
-      setLoadingMessages(false);
+      if (requestId === requestIdRef.current) {
+        setLoadingMessages(false);
+      }
     }
   };
 
-  // Send message using Socket.IO
+
+  // Send message
   const sendMessage = (content) => {
     if (!conversationId || !socketRef.current?.connected || sending) {
       setError("Chat connection is not ready.");
@@ -149,6 +202,7 @@ const Chat = () => {
     );
   };
 
+
   return (
     <div className="chat-layout">
       <Sidebar
@@ -157,6 +211,7 @@ const Chat = () => {
         onSelectUser={openConversation}
         currentUser={user}
         onLogout={logout}
+        onlineUsers={onlineUsers}
       />
 
       <main className="chat-main">

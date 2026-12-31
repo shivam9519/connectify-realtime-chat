@@ -2,9 +2,12 @@ import jwt from "jsonwebtoken";
 import Conversation from "../models/Conversation.js";
 import Message from "../models/Message.js";
 
+// userId -> Set of active socket IDs
+const onlineUsers = new Map();
+
 const initializeSocket = (io) => {
 
-  // 1. Authenticate every socket connection
+  // Authenticate socket connections
   io.use((socket, next) => {
     try {
       const token = socket.handshake.auth.token;
@@ -14,8 +17,6 @@ const initializeSocket = (io) => {
       }
 
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-      // Support both JWT payload formats
       const userId = decoded.id || decoded.userId;
 
       if (!userId) {
@@ -23,7 +24,6 @@ const initializeSocket = (io) => {
       }
 
       socket.userId = userId.toString();
-
       next();
 
     } catch (error) {
@@ -32,29 +32,38 @@ const initializeSocket = (io) => {
   });
 
 
-  // 2. Handle socket connections
+  // Handle connections
   io.on("connection", (socket) => {
 
     console.log("User connected:", socket.userId);
-    console.log("Socket ID:", socket.id);
+
+    // Track active connections
+    if (!onlineUsers.has(socket.userId)) {
+      onlineUsers.set(socket.userId, new Set());
+    }
+
+    onlineUsers.get(socket.userId).add(socket.id);
+
+    // Send current online users to everyone
+    const emitOnlineUsers = () => {
+      io.emit("online_users", Array.from(onlineUsers.keys()));
+    };
+
+    emitOnlineUsers();
 
 
-    // 3. Join conversation room
+    // Join conversation
     socket.on("join_conversation", async (conversationId, callback) => {
       try {
-
-        console.log("JOIN EVENT RECEIVED:", conversationId);
-
         const conversation = await Conversation.findById(conversationId);
 
         if (!conversation) {
           return callback?.({
             success: false,
-            message: "Conversation not found"
+            message: "Conversation not found",
           });
         }
 
-        // Check whether user belongs to conversation
         const isParticipant = conversation.participants.some(
           (id) => id.toString() === socket.userId
         );
@@ -62,18 +71,15 @@ const initializeSocket = (io) => {
         if (!isParticipant) {
           return callback?.({
             success: false,
-            message: "Not authorized for this conversation"
+            message: "Not authorized",
           });
         }
 
-        // Join room
         socket.join(conversationId.toString());
-
-        console.log(`${socket.userId} joined room ${conversationId}`);
 
         callback?.({
           success: true,
-          message: "Joined conversation"
+          message: "Joined conversation",
         });
 
       } catch (error) {
@@ -81,16 +87,15 @@ const initializeSocket = (io) => {
 
         callback?.({
           success: false,
-          message: "Could not join conversation"
+          message: "Could not join conversation",
         });
       }
     });
 
 
-    // 4. Send real-time message
+    // Send message
     socket.on("send_message", async (data, callback) => {
       try {
-
         const { conversationId, content } = data;
 
         if (
@@ -100,7 +105,7 @@ const initializeSocket = (io) => {
         ) {
           return callback?.({
             success: false,
-            message: "Invalid message data"
+            message: "Invalid message data",
           });
         }
 
@@ -109,11 +114,10 @@ const initializeSocket = (io) => {
         if (!conversation) {
           return callback?.({
             success: false,
-            message: "Conversation not found"
+            message: "Conversation not found",
           });
         }
 
-        // Verify sender is a participant
         const isParticipant = conversation.participants.some(
           (id) => id.toString() === socket.userId
         );
@@ -121,25 +125,22 @@ const initializeSocket = (io) => {
         if (!isParticipant) {
           return callback?.({
             success: false,
-            message: "Not authorized"
+            message: "Not authorized",
           });
         }
 
-        // Save message in MongoDB
         const message = await Message.create({
           conversationId,
           sender: socket.userId,
           content: content.trim(),
-          readBy: [socket.userId]
+          readBy: [socket.userId],
         });
 
-        // Populate sender details
         const populatedMessage = await message.populate(
           "sender",
           "username email"
         );
 
-        // Broadcast message to conversation room
         io.to(conversationId.toString()).emit(
           "receive_message",
           populatedMessage
@@ -148,7 +149,7 @@ const initializeSocket = (io) => {
         callback?.({
           success: true,
           message: "Message sent",
-          data: populatedMessage
+          data: populatedMessage,
         });
 
       } catch (error) {
@@ -156,14 +157,28 @@ const initializeSocket = (io) => {
 
         callback?.({
           success: false,
-          message: "Message could not be sent"
+          message: "Message could not be sent",
         });
       }
     });
 
 
-    // 5. Handle disconnection
+    // Handle disconnection
     socket.on("disconnect", () => {
+
+      const userSockets = onlineUsers.get(socket.userId);
+
+      if (userSockets) {
+        userSockets.delete(socket.id);
+
+        // Only mark offline when all devices disconnect
+        if (userSockets.size === 0) {
+          onlineUsers.delete(socket.userId);
+        }
+      }
+
+      emitOnlineUsers();
+
       console.log("User disconnected:", socket.userId);
     });
 
