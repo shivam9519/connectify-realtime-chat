@@ -8,13 +8,17 @@ const ChatWindow = ({ selectedUser, messages, currentUser, loading }) => {
     );
   }
 
-  const currentUserId = currentUser?.id || currentUser?._id;
+  // Get logged-in user's ID
+  const currentUserId = String(
+    currentUser?._id || currentUser?.id || ""
+  );
 
   return (
     <div className="chat-window">
+      {/* Chat Header */}
       <div className="chat-header">
         <div className="user-avatar">
-          {selectedUser.username.charAt(0).toUpperCase()}
+          {selectedUser.username?.charAt(0).toUpperCase()}
         </div>
 
         <div>
@@ -23,6 +27,7 @@ const ChatWindow = ({ selectedUser, messages, currentUser, loading }) => {
         </div>
       </div>
 
+      {/* Messages */}
       <div className="messages-container">
         {loading ? (
           <p className="empty-text">Loading messages...</p>
@@ -30,11 +35,15 @@ const ChatWindow = ({ selectedUser, messages, currentUser, loading }) => {
           <p className="empty-text">No messages yet. Say hello!</p>
         ) : (
           messages.map((message) => {
-            const senderId =
-              message.sender?._id || message.sender;
+            // Handle both populated sender objects and sender IDs
+            const senderId = String(
+              message.sender?._id ||
+              message.sender?.id ||
+              message.sender ||
+              ""
+            );
 
-            const isOwnMessage =
-              String(senderId) === String(currentUserId);
+            const isOwnMessage = senderId === currentUserId;
 
             return (
               <div
@@ -44,6 +53,7 @@ const ChatWindow = ({ selectedUser, messages, currentUser, loading }) => {
                 }`}
               >
                 <p>{message.content}</p>
+
                 <small>
                   {new Date(message.createdAt).toLocaleTimeString([], {
                     hour: "2-digit",
